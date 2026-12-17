@@ -1,26 +1,45 @@
-# mbc2
+# mbc2 — AI Video Censor & Auto-Cutter
 
-Give it videos and a description of what you don't want to see. It finds the
-shots that match, shows them to you, and cuts them out.
+[![Latest Release](https://img.shields.io/github/v/release/Khalil-Alturk/mbc2?style=flat-square)](https://github.com/Khalil-Alturk/mbc2/releases/latest)
+[![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg?style=flat-square)](LICENSE)
+[![Built with Rust](https://img.shields.io/badge/Rust-GUI%20%2B%20CLI-orange.svg?style=flat-square)](Cargo.toml)
+[![Release Build](https://img.shields.io/github/actions/workflow/status/Khalil-Alturk/mbc2/release.yml?style=flat-square&label=release%20build)](https://github.com/Khalil-Alturk/mbc2/actions/workflows/release.yml)
 
-The default criteria flag **nudity** and **French kisses**. A shirtless man,
-swimwear and underwear are not flagged. The criteria are plain sentences you
-can edit, so you can change them or add your own.
+**Automatically detect and cut nudity, NSFW scenes, French kisses, or any custom unwanted shots from movies, anime, and TV shows — for about $0.07 per episode.**
 
-[العربية](README.ar.md)
+An open-source, self-hosted desktop app (GUI + CLI) written in **Rust** using **FFmpeg** and fast AI decision models (**Jev** via OpenRouter/TypeSafe or **Google Gemini Decision 2**). A local, open-source alternative to cloud filtering services like VidAngel — make any local MP4/MKV video family-friendly without manually scrubbing through timelines.
 
-![The mbc2 window](docs/screenshot.png)
+- **Plain-English criteria:** Defaults flag **nudity** and **French kisses** (ignoring shirtless men, swimwear, and underwear). Edit them or add your own rules (smoking, blood, gore, jump scares, etc.).
+- **Review first or auto-cut:** Inspect flagged frames before cutting, or run unattended in batch mode across a whole season.
+- **Frame-accurate & non-destructive:** Snaps cuts to shot boundaries with FFmpeg and writes `<name>.clean.mp4` — your original file is never touched.
+- **Fast & cheap:** ~**$0.07** for a 24-minute 1080p episode using Jev on OpenRouter; cached scores let you tweak thresholds for free.
+
+[العربية (Arabic README)](README.ar.md)
+
+![The mbc2 desktop window](docs/screenshot.png)
 
 > An independent open-source project. Not affiliated with, or endorsed by, any
 > broadcaster or TV channel.
+
+## Download
+
+Grab the prebuilt binaries for **Windows**, **macOS**, or **Linux** from the [**Latest Release**](https://github.com/Khalil-Alturk/mbc2/releases/latest) — no Rust toolchain required.
+
+Each archive contains both programs:
+
+| Program | What it is |
+| --- | --- |
+| `mbc2` | Desktop window (GUI) |
+| `mbc2-cli` | Command-line tool for terminals and batch scripts |
 
 ## What you need
 
 - **ffmpeg** (with `ffprobe`) on your `PATH`.
 - **An API key** from one of the three supported providers (see [Providers](#providers)).
-- **Rust** 1.80 or later, to build it: <https://rustup.rs>.
 
-## Build
+## Build from source
+
+Requires **Rust 1.80+** (<https://rustup.rs>):
 
 ```bash
 git clone https://github.com/Khalil-Alturk/mbc2
@@ -28,15 +47,9 @@ cd mbc2
 cargo build --release
 ```
 
-This produces two programs in `target/release/`:
+This produces `mbc2` and `mbc2-cli` in `target/release/`.
 
-| Program | What it is |
-| --- | --- |
-| `mbc2` | The window |
-| `mbc2-cli` | The same thing for the terminal and scripts |
-
-On Linux the window needs the usual desktop libraries (X11 or Wayland,
-OpenGL, GTK 3 for the file dialog).
+On Linux the window needs the usual desktop libraries (X11 or Wayland, OpenGL, and `xdg-desktop-portal` for the file dialog).
 
 ## Using the window
 
