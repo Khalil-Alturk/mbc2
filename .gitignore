@@ -1,0 +1,9 @@
+/target
+.env
+*.mbc2/
+*.clean.mp4
+*.mp4
+*.mkv
+*.webm
+*.mov
+*.avi

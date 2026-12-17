@@ -1,0 +1,33 @@
+{
+  "context": "Consecutive frames from an animated show:",
+  "rules": [
+    {
+      "name": "nudity",
+      "enabled": true,
+      "threshold": 0.3,
+      "statement": "The frames depict nudity: exposed female breasts or nipples, exposed genitals, bare buttocks, or a fully unclothed person. Swimsuits, underwear and shirtless men do not count."
+    },
+    {
+      "name": "french_kiss",
+      "enabled": true,
+      "threshold": 0.3,
+      "statement": "The frames show two characters kissing mouth-to-mouth in a passionate, open-mouthed or prolonged (French) kiss. A kiss on the cheek, forehead or hand, a hug, or faces merely close together do not count."
+    }
+  ],
+  "sampling": {
+    "frames_per_second": 2,
+    "width": 768,
+    "recheck_width": 1280,
+    "recheck_band": [
+      0.1,
+      0.6
+    ]
+  },
+  "cutting": {
+    "padding": 0.5,
+    "merge_gap": 1.5,
+    "snap_to_shots": true,
+    "snap_window": 1.5,
+    "scene_threshold": 0.3
+  }
+}

@@ -1,0 +1,184 @@
+# mbc2
+
+Give it videos and a description of what you don't want to see. It finds the
+shots that match, shows them to you, and cuts them out.
+
+The default criteria flag **nudity** and **French kisses**. A shirtless man,
+swimwear and underwear are not flagged. The criteria are plain sentences you
+can edit, so you can change them or add your own.
+
+[العربية](README.ar.md)
+
+![The mbc2 window](docs/screenshot.png)
+
+> An independent open-source project. Not affiliated with, or endorsed by, any
+> broadcaster or TV channel.
+
+## What you need
+
+- **ffmpeg** (with `ffprobe`) on your `PATH`.
+- **An API key** from one of the three supported providers (see [Providers](#providers)).
+- **Rust** 1.80 or later, to build it: <https://rustup.rs>.
+
+## Build
+
+```bash
+git clone https://github.com/Khalil-Alturk/mbc2
+cd mbc2
+cargo build --release
+```
+
+This produces two programs in `target/release/`:
+
+| Program | What it is |
+| --- | --- |
+| `mbc2` | The window |
+| `mbc2-cli` | The same thing for the terminal and scripts |
+
+On Linux the window needs the usual desktop libraries (X11 or Wayland,
+OpenGL, GTK 3 for the file dialog).
+
+## Using the window
+
+1. **Model.** Pick a provider and paste its API key. The key is saved for next
+   time.
+2. **Videos.** Press *Add videos…* or drop files on the window. You can add as
+   many as you like; they are processed one after another.
+3. **Options.**
+   - *Show me the frames first* (default): after detection, each video opens a
+     review screen with the flagged frames. Untick any segment you want to
+     keep, then press *Cut*.
+   - *Cut right away*: no review; every flagged segment is cut as soon as
+     detection finishes.
+   - *Remove them* writes `<name>.clean.mp4` next to the original. *Save them
+     as clips* writes each flagged shot to `<name>.mbc2/clips/` instead.
+4. Press **Start**.
+
+The original video is never changed or deleted.
+
+Everything else the app produces for a video goes in `<name>.mbc2/` next to
+it: the sampled frames, the model's score for every second (so a second run
+doesn't pay twice) and `report.json` with the segments and scores.
+
+## Providers
+
+| Provider | Model | Key | Status |
+| --- | --- | --- | --- |
+| OpenRouter | Jev (`typesafe/jev-1.16`) | [openrouter.ai/settings/keys](https://openrouter.ai/settings/keys) | Tested end to end. The defaults were tuned on this one. |
+| Google Gemini | Gemini Decision 2 (`gemini-decision-2`) | [aistudio.google.com/api-keys](https://aistudio.google.com/api-keys) | Tested for detection. |
+| TypeSafe | Jev (`jev-latest`) | [console.typesafe.ai](https://console.typesafe.ai/) | **Not tested with a real key.** Written from TypeSafe's API docs. |
+
+Things worth knowing:
+
+- **Gemini's safety filter refuses some frames** instead of scoring them, and
+  not only nudity (it has refused blood, for example). mbc2 flags a refused
+  second rather than treating it as clean, so check those in the review screen.
+- **Gemini's free tier** allows about 50,000 tokens a minute, which is roughly
+  one minute of video per minute. mbc2 waits and retries when it hits the limit.
+- Instead of saving a key in the app you can set `OPENROUTER_API_KEY`,
+  `GEMINI_API_KEY` or `TYPESAFE_API_KEY`.
+
+## Changing the criteria
+
+Press *Edit criteria…*. Each rule has:
+
+- **A statement**: a sentence that is true when the shot should be cut. Say
+  what counts and what does not; the exclusions matter as much as the rule.
+- **A threshold**: the probability (0 to 1) at which a second is flagged.
+  Lower it to cut more, raise it to cut less.
+- **A checkbox** to switch it off without deleting it.
+
+Add as many rules as you like (`smoking`, `blood`, ...). All rules are asked
+about the same frames in one request, so extra rules cost little.
+
+The line *"The model is told it is looking at"* gives the model context. Change
+`an animated show` if your videos are live action.
+
+Changing a statement, the provider or the model makes the next run check the
+video again. Changing only a threshold or the cutting options reuses the saved
+scores, so it is free.
+
+The default criteria as a file: [criteria.example.json](criteria.example.json).
+
+## Command line
+
+```bash
+# Detect, then write movie.clean.mp4 (no review step)
+mbc2-cli movie.mp4
+
+# Several videos, with Gemini
+mbc2-cli --provider gemini ep01.mkv ep02.mkv ep03.mkv
+
+# Only detect and write the report
+mbc2-cli movie.mp4 --detect-only
+
+# Cut using the report from an earlier run (edit report.json first if you like)
+mbc2-cli movie.mp4 --cut-only
+
+# Save the flagged shots as clips instead of removing them
+mbc2-cli movie.mp4 --extract
+
+# Use your own criteria file
+mbc2-cli movie.mp4 --criteria my-rules.json
+```
+
+`mbc2-cli --help` lists every option. `mbc2 --start a.mp4 b.mp4` opens the
+window with those videos already running.
+
+## How it works
+
+1. ffmpeg reads the video once. It samples 2 frames per second at 768 px wide
+   and records where the shot changes are.
+2. Each second is sent to the model as one request: both frames plus every
+   rule. The model returns a probability per rule.
+3. Seconds with a borderline score (0.1 to 0.6) are checked again at 1280 px,
+   one frame at a time, and the highest score is kept.
+4. Flagged seconds that are close together are joined into segments. Each
+   segment is extended to the shot change just before and just after it; where
+   there is no shot change nearby it gets half a second of padding instead.
+5. ffmpeg re-encodes the video without those segments. Re-encoding is what
+   makes the cuts frame-accurate; stream copy can only cut on keyframes.
+
+## Cost and speed
+
+Measured on one 24-minute 1080p episode with Jev through OpenRouter: about 3.4
+million input tokens, **US $0.07**. Re-encoding the cleaned copy took about 7
+minutes on a laptop CPU.
+
+## Limits
+
+- **It samples 2 frames per second.** Something on screen for less than half a
+  second can be missed.
+- **Scores near the threshold are not perfectly repeatable.** The same frame
+  can score a little differently between runs, so a borderline shot may be
+  flagged in one run and not the next. The default threshold of 0.3 is
+  deliberately low: a false hit removes a second or two, a miss leaves the
+  shot in. This is the reason the review step is on by default.
+- **The nudity rule was tuned on a single anime episode.** The French kiss
+  rule has not been tested against a video that contains one. Review the
+  results before trusting either on new material.
+- **Constant frame rate is assumed** when cutting. Convert variable-frame-rate
+  video first (`ffmpeg -i in.mp4 -fps_mode cfr out.mp4`).
+- **Only the first audio track is kept, and subtitle tracks are dropped**,
+  because their timing would no longer match. Burned-in subtitles are fine.
+- **The window is in English.** The UI toolkit does not shape Arabic text
+  correctly yet.
+
+## Privacy
+
+- Sampled frames are sent to the provider you choose. Read its data policy
+  before using this on private footage. Gemini's free tier uses submitted
+  content to improve Google's products.
+- API keys are saved as plain text in your user config folder
+  (`%APPDATA%\mbc2\settings.json` on Windows, `~/.config/mbc2/` on Linux,
+  `~/Library/Application Support/mbc2/` on macOS).
+
+## Tests
+
+```bash
+cargo test
+```
+
+## License
+
+MIT. See [LICENSE](LICENSE).
