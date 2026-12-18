@@ -32,6 +32,16 @@ Each archive contains both programs:
 | `mbc2` | Desktop window (GUI) |
 | `mbc2-cli` | Command-line tool for terminals and batch scripts |
 
+## Use as an AI Agent Skill
+
+`mbc2` ships with an open [Agent Skill](skills/mbc2/SKILL.md) compatible with **Claude Code**, **Codex**, **Cursor**, **Antigravity**, **Gemini CLI**, **OpenCode**, and any [agentskills.io](https://agentskills.io)-compatible agent:
+
+```bash
+npx skills add Khalil-Alturk/mbc2
+```
+
+Once installed, ask your agent naturally — e.g., *"Scan `episode02.mp4` for nudity and cut out the flagged shots"* or *"Find all smoking scenes in `movie.mkv` and extract them as clips."* The skill includes cross-platform scripts that automatically download and SHA-256-verify the latest `mbc2-cli` binary.
+
 ## What you need
 
 - **ffmpeg** (with `ffprobe`) on your `PATH`.

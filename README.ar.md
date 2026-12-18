@@ -25,6 +25,16 @@
 - `mbc2`: البرنامج بواجهة رسومية.
 - `mbc2-cli`: نسخة سطر الأوامر.
 
+## الاستخدام كـ Skill لوكلاء الذكاء الاصطناعي (AI Agents)
+
+يحتوي المستودع على [Agent Skill](skills/mbc2/SKILL.md) جاهز ومتوافق مع **Claude Code** و**Codex** و**Cursor** و**Antigravity** و**Gemini CLI** وأي وكيل يدعم معيار [agentskills.io](https://agentskills.io):
+
+```bash
+npx skills add Khalil-Alturk/mbc2
+```
+
+بعد التثبيت يمكنك الطلب من وكيلك مباشرة مثلًا: *«افحص الحلقة `ep02.mp4` واعرض لي اللقطات التي فيها عُري ثم اقصصها»*. يتضمن الـ Skill سكربتات تحمّل نسخة `mbc2-cli` الرسمية تلقائيًا مع التحقق من بصمة SHA-256.
+
 ## المتطلبات
 
 - **ffmpeg** (ومعه `ffprobe`) مضاف إلى `PATH`.
