@@ -60,8 +60,13 @@ fn worker(tasks: Receiver<Task>, out: Sender<Msg>, ctx: egui::Context) {
         };
         let send = Mutex::new(out.clone());
         let post = |msg: Msg| {
+            let urgent = !matches!(msg, Msg::Progress(_, _));
             let _ = send.lock().unwrap().send(msg);
-            ctx.request_repaint();
+            if urgent {
+                ctx.request_repaint();
+            } else {
+                ctx.request_repaint_after(std::time::Duration::from_millis(100));
+            }
         };
         post(Msg::Started(id, state));
         let listener = |event: Event| match event {
@@ -582,7 +587,7 @@ impl eframe::App for App {
                     self.start();
                 }
                 if self.busy() {
-                    ui.spinner();
+                    ui.label(RichText::new("Working…").color(Color32::LIGHT_BLUE));
                 }
                 let waiting = self.jobs.iter().filter(|j| j.state == State::NeedsReview).count();
                 if waiting > 0 {

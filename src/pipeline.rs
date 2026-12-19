@@ -174,6 +174,7 @@ pub fn detect(
     std::fs::create_dir_all(work).map_err(|e| format!("{}: {e}", work.display()))?;
     let info = ffmpeg::probe(video)?;
     let fps = criteria.sampling.frames_per_second;
+    let threads = ffmpeg::resolve_threads(settings.ffmpeg_threads);
 
     on(Event::Stage("Reading the video".into()));
     let shots = ffmpeg::extract_frames(
@@ -183,6 +184,7 @@ pub fn detect(
         criteria.sampling.width,
         criteria.cutting.scene_threshold,
         info.duration,
+        threads,
         &|p| on(Event::Progress(p)),
     )?;
     let frames_dir = work.join("frames");
@@ -248,7 +250,7 @@ pub fn detect(
         let mut done = 0usize;
         let recheck = |s: u32| -> Row {
             let mut row = snapshot[&s].clone();
-            for frame in ffmpeg::hires_frames(video, work, s, fps, criteria.sampling.recheck_width) {
+            for frame in ffmpeg::hires_frames(video, work, s, fps, criteria.sampling.recheck_width, threads) {
                 let again = ask(&[frame], true);
                 row.tokens += again.tokens;
                 row.cost += again.cost;
@@ -388,6 +390,7 @@ pub fn cut(
         return Err("Nothing to cut.".into());
     }
     let removed: f64 = cut.iter().map(|(a, b)| b - a).sum();
+    let threads = ffmpeg::resolve_threads(settings.ffmpeg_threads);
     let progress = |p: f32| on(Event::Progress(p));
     match settings.mode {
         CutMode::Remove => {
@@ -400,14 +403,14 @@ pub fn cut(
                 return Err("Every second of the video is flagged; nothing would be left.".into());
             }
             on(Event::Stage(format!("Cutting {} segment(s) out", cut.len())));
-            ffmpeg::render_removed(video, &output, &cut, info, settings.crf, &settings.preset, &progress)?;
+            ffmpeg::render_removed(video, &output, &cut, info, settings.crf, &settings.preset, threads, &progress)?;
             let new_duration = ffmpeg::probe(&output).ok().map(|i| i.duration);
             Ok(CutResult { output, seconds_removed: removed, new_duration })
         }
         CutMode::Extract => {
             let out_dir = output.map(Path::to_path_buf).unwrap_or_else(|| work.join("clips"));
             on(Event::Stage(format!("Saving {} clip(s)", cut.len())));
-            ffmpeg::render_clips(video, &out_dir, &cut, info, settings.crf, &settings.preset, &progress)?;
+            ffmpeg::render_clips(video, &out_dir, &cut, info, settings.crf, &settings.preset, threads, &progress)?;
             Ok(CutResult { output: out_dir, seconds_removed: removed, new_duration: None })
         }
     }

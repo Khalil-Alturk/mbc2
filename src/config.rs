@@ -199,6 +199,8 @@ pub struct Settings {
     pub mode: CutMode,
     pub crf: u32,
     pub preset: String,
+    /// Max CPU threads per ffmpeg process. 0 means automatic (half of logical cores).
+    pub ffmpeg_threads: usize,
 }
 
 impl Default for Settings {
@@ -213,6 +215,7 @@ impl Default for Settings {
             mode: CutMode::Remove,
             crf: 20,
             preset: "fast".into(),
+            ffmpeg_threads: 0,
         }
     }
 }
@@ -314,5 +317,17 @@ mod tests {
         for p in Provider::ALL {
             assert_eq!(Provider::from_id(p.id()), Some(p));
         }
+    }
+
+    #[test]
+    fn settings_default_ffmpeg_threads_when_missing_from_json() {
+        let old: Settings = serde_json::from_str(r#"{"crf": 18}"#).unwrap();
+        assert_eq!(old.crf, 18);
+        assert_eq!(old.ffmpeg_threads, 0);
+
+        let mut custom = Settings::default();
+        custom.ffmpeg_threads = 3;
+        let back: Settings = serde_json::from_str(&serde_json::to_string(&custom).unwrap()).unwrap();
+        assert_eq!(back.ffmpeg_threads, 3);
     }
 }

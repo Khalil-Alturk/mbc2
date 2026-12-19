@@ -41,6 +41,9 @@ struct Args {
     /// Parallel requests (default depends on the provider).
     #[arg(long)]
     workers: Option<usize>,
+    /// Max CPU threads per ffmpeg process (0 = auto, half of logical cores).
+    #[arg(long)]
+    threads: Option<usize>,
     /// x264 quality, lower is better.
     #[arg(long)]
     crf: Option<u32>,
@@ -97,6 +100,9 @@ fn main() {
     }
     if let Some(crf) = args.crf {
         settings.crf = crf;
+    }
+    if let Some(threads) = args.threads {
+        settings.ffmpeg_threads = threads;
     }
     let criteria = match &args.criteria {
         Some(path) => Criteria::load(path).unwrap_or_else(|e| {
