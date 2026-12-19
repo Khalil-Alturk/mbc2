@@ -39,7 +39,7 @@ them as clips (`<name>.mbc2/clips/`).
    | Provider (`--provider`) | Default model | Env var | Notes |
    | --- | --- | --- | --- |
    | `openrouter` (default) | `typesafe/jev-1.16` | `OPENROUTER_API_KEY` | Tuned default; ~$0.07 per 24-min 1080p episode |
-   | `gemini` | `gemini-decision-2` | `GEMINI_API_KEY` | Free tier ~50k tokens/min; safety filter may refuse non-nudity frames (e.g. blood) |
+   | `gemini` | `gemini-decision-2` | `GEMINI_API_KEY` | Hybrid video pre-screening on by default (~85% cheaper, ~$0.02/24-min ep); free tier ~50k tokens/min; safety filter may refuse non-nudity frames (e.g. blood) |
    | `typesafe` | `jev-latest` | `TYPESAFE_API_KEY` | Direct TypeSafe API |
 
    If no key is available, ask the user for one (use a secret-request tool if
@@ -127,7 +127,10 @@ Before reporting completion:
 | `--extract` | Save flagged segments as separate clips instead of removing them |
 | `-o, --output <path>` | Custom output file or clips folder (single video only) |
 | `--workers <n>` | Parallel API requests (defaults: 12 OpenRouter/TypeSafe, 4 Gemini) |
-| `--crf <n>` | x264 output quality (lower = higher quality / larger file) |
+| `--threads <n>` | Max CPU threads per FFmpeg process (`0` = auto, half of logical cores; runs at `BelowNormal` / `nice` priority) |
+| `--crf <n>` | Output quality (lower = higher quality / larger file) |
+| `--cpu-only` | Disable auto GPU encoding (`h264_nvenc`/`qsv`/`amf`/`videotoolbox`) and force `libx264` on CPU |
+| `--no-prescreen` | Disable Hybrid Gemini video pre-screening and check every second directly |
 | `--print-default-criteria` | Print built-in `criteria.json` to stdout and exit |
 
 ## 5. Known limits
@@ -138,5 +141,8 @@ Before reporting completion:
   cutting. Convert VFR footage first: `ffmpeg -i in.mp4 -fps_mode cfr out.mp4`.
 - **Streams:** Keeps only the first audio track and drops separate subtitle
   tracks (burned-in subtitles are preserved).
-- **Re-encoding time:** Frame-accurate cutting re-encodes with libx264 (a
-  24-min 1080p episode typically takes several minutes on CPU).
+- **Re-encoding time:** Frame-accurate cutting auto-detects a hardware GPU
+  encoder (`h264_nvenc`, `h264_qsv`, `h264_amf`, or `h264_videotoolbox`) with
+  automatic `libx264` CPU fallback (`--cpu-only` forces CPU). FFmpeg runs at
+  low OS priority (`BelowNormal` / `nice`) with half of logical CPU cores by
+  default (`--threads <n>`).

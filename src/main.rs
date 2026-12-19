@@ -111,6 +111,7 @@ struct App {
     show_key: bool,
     notice: String,
     ffmpeg_error: Option<String>,
+    hw_encoder: Option<&'static str>,
 }
 
 impl App {
@@ -120,6 +121,8 @@ impl App {
         let (msg_tx, inbox) = mpsc::channel();
         let ctx = cc.egui_ctx.clone();
         std::thread::spawn(move || worker(task_rx, msg_tx, ctx));
+        let ffmpeg_error = mbc2::ffmpeg::check_installed().err();
+        let hw_encoder = if ffmpeg_error.is_none() { mbc2::ffmpeg::detect_hw_encoder() } else { None };
         let mut app = App {
             settings: Settings::load(),
             criteria: config::load_user_criteria(),
@@ -131,7 +134,8 @@ impl App {
             show_criteria: false,
             show_key: false,
             notice: String::new(),
-            ffmpeg_error: mbc2::ffmpeg::check_installed().err(),
+            ffmpeg_error,
+            hw_encoder,
         };
         app.add_videos(videos);
         if start && app.ffmpeg_error.is_none() {
@@ -416,6 +420,16 @@ impl App {
             ui.label("Flagged shots:   ");
             ui.radio_value(&mut self.settings.mode, CutMode::Remove, "Remove them (new file, original untouched)");
             ui.radio_value(&mut self.settings.mode, CutMode::Extract, "Save them as clips");
+        });
+        ui.horizontal(|ui| {
+            let gpu_label = match self.hw_encoder {
+                Some(enc) => format!("Use GPU if available ({enc})"),
+                None => "Use GPU if available (CPU fallback)".to_string(),
+            };
+            ui.checkbox(&mut self.settings.use_gpu, gpu_label);
+            if self.settings.provider == Provider::Gemini {
+                ui.checkbox(&mut self.settings.prescreen, "Fast video pre-screen (Gemini)");
+            }
         });
         ui.horizontal(|ui| {
             if ui.button("Edit criteria…").clicked() {

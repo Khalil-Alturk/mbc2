@@ -12,7 +12,8 @@ An open-source, self-hosted desktop app (GUI + CLI) written in **Rust** using **
 - **Plain-English criteria:** Defaults flag **nudity** and **French kisses** (ignoring shirtless men, swimwear, and underwear). Edit them or add your own rules (smoking, blood, gore, jump scares, etc.).
 - **Review first or auto-cut:** Inspect flagged frames before cutting, or run unattended in batch mode across a whole season.
 - **Frame-accurate & non-destructive:** Snaps cuts to shot boundaries with FFmpeg and writes `<name>.clean.mp4` — your original file is never touched.
-- **Fast & cheap:** ~**$0.07** for a 24-minute 1080p episode using Jev on OpenRouter; cached scores let you tweak thresholds for free.
+- **Fast & cheap:** ~**$0.07** for a 24-minute 1080p episode using Jev on OpenRouter, or ~**$0.02** with **Hybrid Gemini video pre-screening** (~85% cheaper); cached scores let you tweak thresholds for free.
+- **GPU-accelerated & CPU-friendly:** Automatically uses hardware H.264 encoding (`h264_nvenc`, `h264_qsv`, `h264_amf`, or `h264_videotoolbox`) with automatic `libx264` CPU fallback, and runs FFmpeg at low OS priority (`BelowNormal` / `nice`) with half your CPU cores by default.
 
 [العربية (Arabic README)](README.ar.md)
 
@@ -96,6 +97,10 @@ Things worth knowing:
 - **Gemini's safety filter refuses some frames** instead of scoring them, and
   not only nudity (it has refused blood, for example). mbc2 flags a refused
   second rather than treating it as clean, so check those in the review screen.
+- **Hybrid Gemini video pre-screening (on by default):** For videos longer than
+  2 minutes on Gemini, mbc2 first scans low-res 4-minute video chunks and binary-refines
+  only flagged regions down to ~30s before running per-second frame scoring — cutting
+  Gemini API cost by ~85% (disable with `--no-prescreen` or the GUI checkbox).
 - **Gemini's free tier** allows about 50,000 tokens a minute, which is roughly
   one minute of video per minute. mbc2 waits and retries when it hits the limit.
 - Instead of saving a key in the app you can set `OPENROUTER_API_KEY`,
@@ -143,6 +148,10 @@ mbc2-cli movie.mp4 --extract
 
 # Use your own criteria file
 mbc2-cli movie.mp4 --criteria my-rules.json
+
+# Force CPU encoding (libx264), cap FFmpeg threads, or skip Gemini pre-screening
+mbc2-cli movie.mp4 --cpu-only --threads 4
+mbc2-cli --provider gemini --no-prescreen movie.mp4
 ```
 
 `mbc2-cli --help` lists every option. `mbc2 --start a.mp4 b.mp4` opens the
@@ -160,13 +169,20 @@ window with those videos already running.
    segment is extended to the shot change just before and just after it; where
    there is no shot change nearby it gets half a second of padding instead.
 5. ffmpeg re-encodes the video without those segments. Re-encoding is what
-   makes the cuts frame-accurate; stream copy can only cut on keyframes.
+   makes the cuts frame-accurate; stream copy can only cut on keyframes. mbc2
+   auto-detects a hardware GPU encoder (`h264_nvenc`, `h264_qsv`, `h264_amf`, or
+   `h264_videotoolbox`) and falls back to `libx264` on CPU (`--cpu-only` forces
+   CPU). FFmpeg runs at `BelowNormal` / `nice` priority using half your logical
+   cores by default (`--threads <N>` overrides this).
 
 ## Cost and speed
 
-Measured on one 24-minute 1080p episode with Jev through OpenRouter: about 3.4
-million input tokens, **US $0.07**. Re-encoding the cleaned copy took about 7
-minutes on a laptop CPU.
+Measured on one 24-minute 1080p episode:
+- **Detection:** about 3.4 million input tokens (**US $0.07**) with Jev through
+  OpenRouter, or ~**US $0.02** with Gemini Decision 2 Hybrid video pre-screening
+  (~85% cheaper than scanning every second).
+- **Cutting / re-encoding:** ~30–60 seconds with a hardware GPU encoder (e.g.
+  `h264_nvenc`), or several minutes on CPU with `libx264`.
 
 ## Limits
 

@@ -47,6 +47,12 @@ struct Args {
     /// x264 quality, lower is better.
     #[arg(long)]
     crf: Option<u32>,
+    /// Disable hardware GPU encoding and always encode on CPU (libx264).
+    #[arg(long)]
+    cpu_only: bool,
+    /// Disable Hybrid Gemini video pre-screening and check every second directly.
+    #[arg(long)]
+    no_prescreen: bool,
     /// Print the built-in criteria as JSON and exit.
     #[arg(long, exclusive = true)]
     print_default_criteria: bool,
@@ -103,6 +109,12 @@ fn main() {
     }
     if let Some(threads) = args.threads {
         settings.ffmpeg_threads = threads;
+    }
+    if args.cpu_only {
+        settings.use_gpu = false;
+    }
+    if args.no_prescreen {
+        settings.prescreen = false;
     }
     let criteria = match &args.criteria {
         Some(path) => Criteria::load(path).unwrap_or_else(|e| {

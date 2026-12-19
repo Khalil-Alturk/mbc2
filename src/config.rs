@@ -185,6 +185,10 @@ pub enum CutMode {
     Extract,
 }
 
+fn default_true() -> bool {
+    true
+}
+
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
 #[serde(default)]
 pub struct Settings {
@@ -201,6 +205,12 @@ pub struct Settings {
     pub preset: String,
     /// Max CPU threads per ffmpeg process. 0 means automatic (half of logical cores).
     pub ffmpeg_threads: usize,
+    /// Use a hardware GPU encoder when available, falling back to libx264 on CPU.
+    #[serde(default = "default_true")]
+    pub use_gpu: bool,
+    /// Pre-screen long videos with Gemini video chunks before per-second frame scoring.
+    #[serde(default = "default_true")]
+    pub prescreen: bool,
 }
 
 impl Default for Settings {
@@ -216,6 +226,8 @@ impl Default for Settings {
             crf: 20,
             preset: "fast".into(),
             ffmpeg_threads: 0,
+            use_gpu: true,
+            prescreen: true,
         }
     }
 }
@@ -324,10 +336,16 @@ mod tests {
         let old: Settings = serde_json::from_str(r#"{"crf": 18}"#).unwrap();
         assert_eq!(old.crf, 18);
         assert_eq!(old.ffmpeg_threads, 0);
+        assert!(old.use_gpu);
+        assert!(old.prescreen);
 
         let mut custom = Settings::default();
         custom.ffmpeg_threads = 3;
+        custom.use_gpu = false;
+        custom.prescreen = false;
         let back: Settings = serde_json::from_str(&serde_json::to_string(&custom).unwrap()).unwrap();
         assert_eq!(back.ffmpeg_threads, 3);
+        assert!(!back.use_gpu);
+        assert!(!back.prescreen);
     }
 }

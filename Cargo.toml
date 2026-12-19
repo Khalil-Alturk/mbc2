@@ -1,6 +1,6 @@
 [package]
 name = "mbc2"
-version = "0.1.0"
+version = "0.2.0"
 edition = "2021"
 description = "Find shots in a video that match your criteria (nudity, French kisses, anything you describe) and cut them out."
 license = "MIT"

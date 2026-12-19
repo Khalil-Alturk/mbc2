@@ -1,6 +1,6 @@
 //! Detect the shots to cut in one video, then cut them.
 
-use crate::config::{Criteria, CutMode, Settings};
+use crate::config::{Criteria, CutMode, Provider, Rule, Settings};
 use crate::ffmpeg::{self, VideoInfo};
 use crate::provider::{self, Answer, Status};
 use crate::segments::{build_segments, hms, keep_ranges, merge_ranges, Range};
@@ -32,6 +32,24 @@ struct Row {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     error: Option<String>,
 }
+
+#[derive(Serialize, Deserialize, Clone, Debug)]
+struct PrescreenRow {
+    start_ms: u64,
+    end_ms: u64,
+    fingerprint: String,
+    status: Status,
+    scores: BTreeMap<String, f64>,
+    tokens: u64,
+    cost: f64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    error: Option<String>,
+}
+
+const PRESCREEN_MIN_DURATION: f64 = 120.0;
+const PRESCREEN_CHUNK_SECS: f64 = 240.0;
+const PRESCREEN_MIN_SPLIT_SECS: f64 = 45.0;
+const PRESCREEN_PAD_SECS: f64 = 2.0;
 
 #[derive(Serialize, Deserialize, Clone, Debug)]
 pub struct FlaggedFrame {
@@ -99,6 +117,15 @@ pub fn clean_output(video: &Path) -> PathBuf {
     video.with_file_name(format!("{stem}.clean.mp4"))
 }
 
+fn fnv1a_hex(text: &str) -> String {
+    let mut hash: u64 = 0xcbf2_9ce4_8422_2325; // FNV-1a
+    for byte in text.bytes() {
+        hash ^= byte as u64;
+        hash = hash.wrapping_mul(0x0000_0100_0000_01b3);
+    }
+    format!("{hash:016x}")
+}
+
 /// Cached answers are reused only while the things that shape them stay the same.
 fn fingerprint(criteria: &Criteria, settings: &Settings) -> String {
     let mut text = format!(
@@ -112,16 +139,24 @@ fn fingerprint(criteria: &Criteria, settings: &Settings) -> String {
     for rule in criteria.active_rules() {
         text.push_str(&format!("|{}={}", rule.name, rule.statement));
     }
-    let mut hash: u64 = 0xcbf2_9ce4_8422_2325; // FNV-1a
-    for byte in text.bytes() {
-        hash ^= byte as u64;
-        hash = hash.wrapping_mul(0x0000_0100_0000_01b3);
+    fnv1a_hex(&text)
+}
+
+fn prescreen_fingerprint(criteria: &Criteria, settings: &Settings) -> String {
+    let mut text = format!("prescreen|{}|{}|{}", settings.provider.id(), settings.model(), criteria.context);
+    for rule in criteria.active_rules() {
+        text.push_str(&format!("|{}={}", rule.name, rule.statement));
     }
-    format!("{hash:016x}")
+    fnv1a_hex(&text)
 }
 
 /// Runs `job` over `items` on `workers` threads, handing each result to `each` as it arrives.
-fn parallel<T: Send>(items: &[u32], workers: usize, job: &(dyn Fn(u32) -> T + Sync), mut each: impl FnMut(T)) {
+fn parallel_slice<I: Sync, O: Send>(
+    items: &[I],
+    workers: usize,
+    job: &(dyn Fn(&I) -> O + Sync),
+    mut each: impl FnMut(O),
+) {
     let next = AtomicUsize::new(0);
     let (tx, rx) = mpsc::channel();
     std::thread::scope(|scope| {
@@ -131,7 +166,7 @@ fn parallel<T: Send>(items: &[u32], workers: usize, job: &(dyn Fn(u32) -> T + Sy
             scope.spawn(move || loop {
                 let i = next.fetch_add(1, Ordering::SeqCst);
                 let Some(item) = items.get(i) else { break };
-                if tx.send(job(*item)).is_err() {
+                if tx.send(job(item)).is_err() {
                     break;
                 }
             });
@@ -141,6 +176,187 @@ fn parallel<T: Send>(items: &[u32], workers: usize, job: &(dyn Fn(u32) -> T + Sy
             each(result);
         }
     });
+}
+
+/// Runs `job` over `items` on `workers` threads, handing each result to `each` as it arrives.
+fn parallel<T: Send>(items: &[u32], workers: usize, job: &(dyn Fn(u32) -> T + Sync), each: impl FnMut(T)) {
+    parallel_slice(items, workers, &|item| job(*item), each);
+}
+
+fn split_chunks(duration: f64, chunk_secs: f64) -> Vec<Range> {
+    let mut chunks: Vec<Range> = Vec::new();
+    let mut start = 0.0;
+    while start < duration {
+        let end = (start + chunk_secs).min(duration);
+        if end - start < 0.5 && !chunks.is_empty() {
+            if let Some(last) = chunks.last_mut() {
+                last.1 = duration;
+            }
+            break;
+        }
+        chunks.push((start, end));
+        start = end;
+    }
+    chunks
+}
+
+fn is_flagged(status: Status, scores: &BTreeMap<String, f64>, rules: &[&Rule]) -> bool {
+    matches!(status, Status::Blocked | Status::Refused)
+        || rules.iter().any(|r| scores.get(&r.name).copied().unwrap_or(0.0) >= r.threshold)
+}
+
+fn pad_and_merge_windows(leaves: &[Range], duration: f64, pad: f64) -> Vec<Range> {
+    let padded: Vec<Range> = leaves.iter().map(|&(a, b)| ((a - pad).max(0.0), (b + pad).min(duration))).collect();
+    merge_ranges(&padded, 0.0)
+}
+
+fn seconds_in_windows(total: u32, windows: &[Range]) -> Vec<u32> {
+    (0..total)
+        .filter(|&s| {
+            let a = s as f64;
+            let b = a + 1.0;
+            windows.iter().any(|&(wa, wb)| a < wb && b > wa)
+        })
+        .collect()
+}
+
+/// Pre-screens a long video with low-res Gemini video chunks and recursive binary refinement.
+/// Returns `(merged_padded_windows, total_tokens, total_cost)`.
+fn prescreen_gemini(
+    video: &Path,
+    work: &Path,
+    duration: f64,
+    criteria: &Criteria,
+    settings: &Settings,
+    key: &str,
+    model: &str,
+    rules: &[&Rule],
+    workers: usize,
+    threads: usize,
+    on: Listener,
+) -> Result<(Vec<Range>, u64, f64), String> {
+    let proxy = work.join("prescreen_proxy.mp4");
+    on(Event::Stage("Building low-res proxy for Gemini pre-screen".into()));
+    ffmpeg::make_prescreen_proxy(video, &proxy, threads, &|p| on(Event::Progress(p)))?;
+
+    let ps_fp = prescreen_fingerprint(criteria, settings);
+    let cache_path = work.join("prescreen.jsonl");
+    let mut cache: BTreeMap<(u64, u64), PrescreenRow> = BTreeMap::new();
+    if let Ok(text) = std::fs::read_to_string(&cache_path) {
+        for row in text.lines().filter_map(|l| serde_json::from_str::<PrescreenRow>(l).ok()) {
+            if row.fingerprint == ps_fp && row.status != Status::Error {
+                cache.insert((row.start_ms, row.end_ms), row);
+            }
+        }
+    }
+    let mut log = std::fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(&cache_path)
+        .map_err(|e| format!("{}: {e}", cache_path.display()))?;
+
+    let chunks_dir = work.join("prescreen_chunks");
+    std::fs::create_dir_all(&chunks_dir).map_err(|e| format!("{}: {e}", chunks_dir.display()))?;
+
+    let mut queue = split_chunks(duration, PRESCREEN_CHUNK_SECS);
+    let mut flagged_leaves: Vec<Range> = Vec::new();
+    let mut total_tokens: u64 = 0;
+    let mut total_cost: f64 = 0.0;
+    let mut level = 0usize;
+
+    let result = (|| -> Result<Vec<Range>, String> {
+        while !queue.is_empty() {
+            let stage = if level == 0 {
+                format!("Pre-screening {} chunks with {model}", queue.len())
+            } else {
+                format!("Refining {} flagged chunk(s) with {model}", queue.len())
+            };
+            on(Event::Stage(stage));
+
+            let to_query: Vec<(f64, f64, u64, u64)> = queue
+                .iter()
+                .filter_map(|&(start, end)| {
+                    let start_ms = (start * 1000.0).round() as u64;
+                    let end_ms = (end * 1000.0).round() as u64;
+                    (!cache.contains_key(&(start_ms, end_ms))).then_some((start, end, start_ms, end_ms))
+                })
+                .collect();
+
+            let mut done = queue.len() - to_query.len();
+            if done > 0 {
+                on(Event::Progress(done as f32 / queue.len() as f32));
+            }
+            if !to_query.is_empty() {
+                let job = |&(start, end, start_ms, end_ms): &(f64, f64, u64, u64)| -> PrescreenRow {
+                    let chunk_path = chunks_dir.join(format!("chunk_{start_ms}_{end_ms}.mp4"));
+                    let answer = match ffmpeg::slice_proxy_chunk(&proxy, start, end - start, &chunk_path) {
+                        Ok(()) => provider::ask_video(&provider::VideoRequest {
+                            key,
+                            model,
+                            context: &criteria.context,
+                            rules,
+                            video: &chunk_path,
+                        }),
+                        Err(e) => Answer {
+                            status: Status::Error,
+                            scores: BTreeMap::new(),
+                            tokens: 0,
+                            cost: 0.0,
+                            error: Some(e),
+                        },
+                    };
+                    let _ = std::fs::remove_file(&chunk_path);
+                    PrescreenRow {
+                        start_ms,
+                        end_ms,
+                        fingerprint: ps_fp.clone(),
+                        status: answer.status,
+                        scores: answer.scores,
+                        tokens: answer.tokens,
+                        cost: answer.cost,
+                        error: answer.error,
+                    }
+                };
+                parallel_slice(&to_query, workers, &job, |row| {
+                    let _ = writeln!(log, "{}", serde_json::to_string(&row).unwrap_or_default());
+                    cache.insert((row.start_ms, row.end_ms), row);
+                    done += 1;
+                    on(Event::Progress(done as f32 / queue.len() as f32));
+                });
+            }
+
+            let mut next_queue = Vec::new();
+            for &(start, end) in &queue {
+                let start_ms = (start * 1000.0).round() as u64;
+                let end_ms = (end * 1000.0).round() as u64;
+                let Some(row) = cache.get(&(start_ms, end_ms)) else {
+                    return Err(format!("Missing pre-screen result for {:.1}s-{:.1}s.", start, end));
+                };
+                total_tokens += row.tokens;
+                total_cost += row.cost;
+                if row.status == Status::Error {
+                    let msg = row.error.as_deref().unwrap_or("unknown error");
+                    return Err(format!("Gemini pre-screen failed on {:.1}s-{:.1}s: {msg}", start, end));
+                }
+                if is_flagged(row.status, &row.scores, rules) {
+                    if end - start > PRESCREEN_MIN_SPLIT_SECS {
+                        let mid = (start + end) / 2.0;
+                        next_queue.push((start, mid));
+                        next_queue.push((mid, end));
+                    } else {
+                        flagged_leaves.push((start, end));
+                    }
+                }
+            }
+            queue = next_queue;
+            level += 1;
+        }
+        Ok(pad_and_merge_windows(&flagged_leaves, duration, PRESCREEN_PAD_SECS))
+    })();
+
+    let _ = std::fs::remove_dir_all(&chunks_dir);
+    let windows = result?;
+    Ok((windows, total_tokens, total_cost))
 }
 
 fn to_row(second: u32, fingerprint: &str, answer: Answer) -> Row {
@@ -175,6 +391,51 @@ pub fn detect(
     let info = ffmpeg::probe(video)?;
     let fps = criteria.sampling.frames_per_second;
     let threads = ffmpeg::resolve_threads(settings.ffmpeg_threads);
+    let rules = criteria.active_rules();
+
+    let mut prescreen_tokens: u64 = 0;
+    let mut prescreen_cost: f64 = 0.0;
+    let prescreen_windows = if settings.provider == Provider::Gemini
+        && settings.prescreen
+        && info.duration > PRESCREEN_MIN_DURATION
+    {
+        let (windows, tokens, cost) = prescreen_gemini(
+            video,
+            work,
+            info.duration,
+            criteria,
+            settings,
+            &key,
+            &model,
+            &rules,
+            workers,
+            threads,
+            on,
+        )?;
+        prescreen_tokens = tokens;
+        prescreen_cost = cost;
+        if windows.is_empty() {
+            let report = Report {
+                video: video.to_path_buf(),
+                duration: info.duration,
+                provider: settings.provider.id().into(),
+                model,
+                seconds_checked: 0,
+                seconds_flagged: 0,
+                seconds_refused_or_blocked: Vec::new(),
+                seconds_failed: Vec::new(),
+                input_tokens: prescreen_tokens,
+                cost_usd: (prescreen_cost * 100_000.0).round() / 100_000.0,
+                segments: Vec::new(),
+            };
+            let text = serde_json::to_string_pretty(&report).map_err(|e| e.to_string())?;
+            std::fs::write(work.join("report.json"), text).map_err(|e| e.to_string())?;
+            return Ok(report);
+        }
+        Some(windows)
+    } else {
+        None
+    };
 
     on(Event::Stage("Reading the video".into()));
     let shots = ffmpeg::extract_frames(
@@ -193,6 +454,10 @@ pub fn detect(
     if total == 0 {
         return Err("ffmpeg produced no frames.".into());
     }
+    let candidate_seconds: Vec<u32> = match &prescreen_windows {
+        Some(windows) => seconds_in_windows(total, windows),
+        None => (0..total).collect(),
+    };
 
     let fp = fingerprint(criteria, settings);
     let results_path = work.join("results.jsonl");
@@ -210,7 +475,6 @@ pub fn detect(
         .open(&results_path)
         .map_err(|e| format!("{}: {e}", results_path.display()))?;
 
-    let rules = criteria.active_rules();
     let frames_of = |second: u32| -> Vec<PathBuf> {
         (0..fps).map(|i| ffmpeg::frame_path(&frames_dir, second, i, fps)).filter(|p| p.exists()).collect()
     };
@@ -226,23 +490,30 @@ pub fn detect(
         })
     };
 
-    // Pass 1: every second, small frames.
-    let todo: Vec<u32> = (0..total).filter(|s| !rows.contains_key(s)).collect();
-    on(Event::Stage(format!("Checking {total} seconds with {model}")));
-    let mut done = total as usize - todo.len();
+    // Pass 1: candidate seconds, small frames.
+    let todo: Vec<u32> = candidate_seconds.iter().copied().filter(|s| !rows.contains_key(s)).collect();
+    let checked_count = candidate_seconds.len();
+    on(Event::Stage(format!("Checking {checked_count} seconds with {model}")));
+    let mut done = checked_count - todo.len();
+    if done > 0 && checked_count > 0 {
+        on(Event::Progress(done as f32 / checked_count as f32));
+    }
     parallel(&todo, workers, &|s| to_row(s, &fp, ask(&frames_of(s), false)), |row| {
         let _ = writeln!(log, "{}", serde_json::to_string(&row).unwrap_or_default());
         rows.insert(row.second, row);
         done += 1;
-        on(Event::Progress(done as f32 / total as f32));
+        on(Event::Progress(done as f32 / checked_count.max(1) as f32));
     });
 
     // Pass 2: borderline seconds again, larger frames one at a time, keep the highest score.
     let (low, high) = criteria.sampling.recheck_band;
-    let borderline: Vec<u32> = rows
-        .values()
-        .filter(|r| r.status == Status::Ok && !r.rechecked && r.scores.values().any(|v| *v >= low && *v < high))
-        .map(|r| r.second)
+    let borderline: Vec<u32> = candidate_seconds
+        .iter()
+        .copied()
+        .filter(|s| {
+            rows.get(s)
+                .is_some_and(|r| r.status == Status::Ok && !r.rechecked && r.scores.values().any(|v| *v >= low && *v < high))
+        })
         .collect();
     if !borderline.is_empty() {
         on(Event::Stage(format!("Rechecking {} borderline seconds", borderline.len())));
@@ -280,7 +551,7 @@ pub fn detect(
     let mut reasons: BTreeMap<u32, Vec<String>> = BTreeMap::new();
     let mut unanswered = Vec::new();
     let mut failed = Vec::new();
-    for second in 0..total {
+    for &second in &candidate_seconds {
         let Some(row) = rows.get(&second) else {
             failed.push(second);
             continue;
@@ -350,17 +621,19 @@ pub fn detect(
         })
         .collect();
 
+    let frame_tokens: u64 = candidate_seconds.iter().filter_map(|s| rows.get(s)).map(|r| r.tokens).sum();
+    let frame_cost: f64 = candidate_seconds.iter().filter_map(|s| rows.get(s)).map(|r| r.cost).sum();
     let report = Report {
         video: video.to_path_buf(),
         duration: info.duration,
         provider: settings.provider.id().into(),
         model,
-        seconds_checked: total,
+        seconds_checked: checked_count as u32,
         seconds_flagged: flagged.len() as u32,
         seconds_refused_or_blocked: unanswered,
         seconds_failed: failed,
-        input_tokens: rows.values().map(|r| r.tokens).sum(),
-        cost_usd: (rows.values().map(|r| r.cost).sum::<f64>() * 100_000.0).round() / 100_000.0,
+        input_tokens: prescreen_tokens + frame_tokens,
+        cost_usd: ((prescreen_cost + frame_cost) * 100_000.0).round() / 100_000.0,
         segments,
     };
     let text = serde_json::to_string_pretty(&report).map_err(|e| e.to_string())?;
@@ -391,6 +664,7 @@ pub fn cut(
     }
     let removed: f64 = cut.iter().map(|(a, b)| b - a).sum();
     let threads = ffmpeg::resolve_threads(settings.ffmpeg_threads);
+    let encoder = ffmpeg::active_encoder(settings.use_gpu);
     let progress = |p: f32| on(Event::Progress(p));
     match settings.mode {
         CutMode::Remove => {
@@ -402,15 +676,35 @@ pub fn cut(
             if keep_ranges(&cut, info.duration).is_empty() {
                 return Err("Every second of the video is flagged; nothing would be left.".into());
             }
-            on(Event::Stage(format!("Cutting {} segment(s) out", cut.len())));
-            ffmpeg::render_removed(video, &output, &cut, info, settings.crf, &settings.preset, threads, &progress)?;
+            on(Event::Stage(format!("Cutting {} segment(s) with {encoder}", cut.len())));
+            ffmpeg::render_removed(
+                video,
+                &output,
+                &cut,
+                info,
+                settings.crf,
+                &settings.preset,
+                threads,
+                settings.use_gpu,
+                &progress,
+            )?;
             let new_duration = ffmpeg::probe(&output).ok().map(|i| i.duration);
             Ok(CutResult { output, seconds_removed: removed, new_duration })
         }
         CutMode::Extract => {
             let out_dir = output.map(Path::to_path_buf).unwrap_or_else(|| work.join("clips"));
-            on(Event::Stage(format!("Saving {} clip(s)", cut.len())));
-            ffmpeg::render_clips(video, &out_dir, &cut, info, settings.crf, &settings.preset, threads, &progress)?;
+            on(Event::Stage(format!("Saving {} clip(s) with {encoder}", cut.len())));
+            ffmpeg::render_clips(
+                video,
+                &out_dir,
+                &cut,
+                info,
+                settings.crf,
+                &settings.preset,
+                threads,
+                settings.use_gpu,
+                &progress,
+            )?;
             Ok(CutResult { output: out_dir, seconds_removed: removed, new_duration: None })
         }
     }
@@ -457,5 +751,37 @@ mod tests {
         let v = Path::new("dir").join("My Movie.mkv");
         assert_eq!(work_dir(&v), Path::new("dir").join("My Movie.mbc2"));
         assert_eq!(clean_output(&v), Path::new("dir").join("My Movie.clean.mp4"));
+    }
+
+    #[test]
+    fn split_chunks_covers_duration_without_tiny_tail() {
+        assert_eq!(split_chunks(500.0, 240.0), vec![(0.0, 240.0), (240.0, 480.0), (480.0, 500.0)]);
+        assert_eq!(split_chunks(480.2, 240.0), vec![(0.0, 240.0), (240.0, 480.2)]);
+    }
+
+    #[test]
+    fn pad_and_merge_windows_clamps_and_merges() {
+        let merged = pad_and_merge_windows(&[(1.0, 30.0), (31.5, 60.0), (99.0, 100.0)], 100.0, 2.0);
+        assert_eq!(merged, vec![(0.0, 62.0), (97.0, 100.0)]);
+    }
+
+    #[test]
+    fn seconds_in_windows_selects_overlapping_seconds() {
+        assert_eq!(seconds_in_windows(10, &[(2.5, 4.1)]), vec![2, 3, 4]);
+        assert_eq!(seconds_in_windows(10, &[(0.0, 2.0), (8.0, 10.0)]), vec![0, 1, 8, 9]);
+    }
+
+    #[test]
+    fn is_flagged_treats_blocked_and_refused_as_flagged() {
+        let criteria = Criteria::default();
+        let rules = criteria.active_rules();
+        let empty = BTreeMap::new();
+        assert!(is_flagged(Status::Blocked, &empty, &rules));
+        assert!(is_flagged(Status::Refused, &empty, &rules));
+        assert!(!is_flagged(Status::Ok, &empty, &rules));
+
+        let mut hit = BTreeMap::new();
+        hit.insert("nudity".to_string(), 0.35);
+        assert!(is_flagged(Status::Ok, &hit, &rules));
     }
 }
